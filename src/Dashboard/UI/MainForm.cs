@@ -11,7 +11,7 @@ using Timer = System.Windows.Forms.Timer;
 
 namespace Dashboard.UI
 {
-    public sealed class MainForm : Form
+    public sealed partial class MainForm : Form
     {
         private readonly IServerApi api;
         private readonly CancellationTokenSource lifetime = new CancellationTokenSource();
@@ -116,6 +116,7 @@ namespace Dashboard.UI
             acknowledge.Click += AcknowledgeClick;
             tabs.TabPages.Add(equipmentTab);
             tabs.TabPages.Add(alarmTab);
+            BuildFaultAndMetricTabs(tabs, alarmFooter);
 
             var footer = new StatusStrip { Dock = DockStyle.Fill, SizingGrip = false };
             footer.Items.Add(equipmentUpdated);
