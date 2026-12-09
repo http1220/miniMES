@@ -94,6 +94,26 @@ namespace Dashboard.Logic
             return SendAsync<AcknowledgeDto>(HttpMethod.Post, path, new { userId }, cancellationToken);
         }
 
+        public Task<ApiResult<FaultsDto>> GetFaultsAsync(string status, CancellationToken ct) =>
+            SendAsync<FaultsDto>(HttpMethod.Get, "faults" + (string.IsNullOrEmpty(status) ? "" : "?status=" + Uri.EscapeDataString(status)), null, ct);
+        public Task<ApiResult<FaultDto>> GetFaultAsync(int id, CancellationToken ct) =>
+            SendAsync<FaultDto>(HttpMethod.Get, "faults/" + id.ToString(CultureInfo.InvariantCulture), null, ct);
+        public Task<ApiResult<FaultWriteDto>> RegisterFaultAsync(int alarmId, int category, string cause, string action, CancellationToken ct) =>
+            SendAsync<FaultWriteDto>(HttpMethod.Post, "alarms/" + alarmId.ToString(CultureInfo.InvariantCulture) + "/fault",
+                new { causeCategory = category, causeText = cause, actionText = action }, ct);
+        public Task<ApiResult<FaultWriteDto>> TransitionFaultAsync(int id, int userId, string expectedStatus, string newStatus, string reason, string recoveredAtUtc, CancellationToken ct) =>
+            SendAsync<FaultWriteDto>(HttpMethod.Post, "faults/" + id.ToString(CultureInfo.InvariantCulture) + "/transitions",
+                new { userId, expectedStatus, newStatus, reason, recoveredAtUtc }, ct);
+        public Task<ApiResult<FaultWriteDto>> SaveFaultTextsAsync(int id, string version, int category, string cause, string action, CancellationToken ct) =>
+            SendAsync<FaultWriteDto>(HttpMethod.Put, "faults/" + id.ToString(CultureInfo.InvariantCulture) + "/texts",
+                new { expectedVersion = version, causeCategory = category, causeText = cause, actionText = action }, ct);
+        private static string PeriodQuery(string fromUtc, string toUtc) =>
+            "?fromUtc=" + Uri.EscapeDataString(fromUtc) + "&toUtc=" + Uri.EscapeDataString(toUtc);
+        public Task<ApiResult<MetricsDto>> GetMetricsAsync(string fromUtc, string toUtc, CancellationToken ct) =>
+            SendAsync<MetricsDto>(HttpMethod.Get, "metrics" + PeriodQuery(fromUtc, toUtc), null, ct);
+        public Task<ApiResult<SystemAvailabilityDto>> GetSystemAvailabilityAsync(int id, string fromUtc, string toUtc, CancellationToken ct) =>
+            SendAsync<SystemAvailabilityDto>(HttpMethod.Get, "systems/" + id.ToString(CultureInfo.InvariantCulture) + "/availability" + PeriodQuery(fromUtc, toUtc), null, ct);
+
         private async Task<ApiResult<T>> SendAsync<T>(HttpMethod method, string path, object payload,
             CancellationToken cancellationToken) where T : class
         {
