@@ -65,6 +65,14 @@ namespace UnitTests
                 Assert.Null(samples[1].Temperature);
                 Assert.Equal((float?)1, samples[1].Vibration);
                 Assert.Equal((byte?)0, samples[1].StatusCode);
+
+                var invalid = test.ReadLogs().Where(row => (string)row["EventKind"] == "SampleInvalid").ToArray();
+                Assert.Equal(2, invalid.Length);
+                Assert.All(invalid, row =>
+                {
+                    Assert.Equal(1, (int)row["EquipmentId"]);
+                    Assert.Equal("InvalidValue", (string)row["FailureType"]);
+                });
             }
         }
 

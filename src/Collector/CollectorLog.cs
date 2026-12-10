@@ -15,7 +15,7 @@ namespace Collector
         AlarmRaised, AlarmCleared, StatusReported, ReceiveDelay, ExceptionObserved,
         PollRecovered, StatusSnapshot,
         TransmitFailed, TransmitRecovered, BatchDiscarded, ClockJump, HeartbeatFailed, HeartbeatRecovered,
-        LoopFatal, ShutdownRequested, ShutdownCompleted, ShutdownIncomplete
+        LoopFatal, ShutdownRequested, ShutdownCompleted, ShutdownIncomplete, SampleInvalid
     }
 
     public sealed class CollectorLog : IDisposable

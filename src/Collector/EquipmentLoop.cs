@@ -100,6 +100,12 @@ namespace Collector
             var vibration = SensorValueValidator.ValidateSample(
                 RegisterFloatDecoder.Decode(ReadRegister(data, 2), ReadRegister(data, 3), equipment.WordOrder),
                 equipment.VibrationMinimum, equipment.VibrationMaximum, status);
+            if (!temperature.Measurement.HasValue || !vibration.Measurement.HasValue || !temperature.StatusCode.HasValue)
+            {
+                log.Write(LogEventLevel.Warning, CollectorEventKind.SampleInvalid, equipment.Id,
+                    failureType: ModbusFailureType.InvalidValue.ToString());
+            }
+
             state.AddSample(equipment.Id, receivedAt, temperature.Measurement, vibration.Measurement,
                 (byte?)temperature.StatusCode);
 

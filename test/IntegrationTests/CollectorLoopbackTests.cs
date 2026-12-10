@@ -7,12 +7,21 @@ using System.Threading;
 using System.Threading.Tasks;
 using Collector;
 using Core;
+using Newtonsoft.Json.Linq;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace IntegrationTests
 {
     public class CollectorLoopbackTests
     {
+        private readonly ITestOutputHelper output;
+
+        public CollectorLoopbackTests(ITestOutputHelper output)
+        {
+            this.output = output;
+        }
+
         [Fact]
         [Trait("Category", "Slow")]
         public Task RunAsync_OneDeviceDelayed_OtherDevicesContinueSampling()
@@ -86,8 +95,61 @@ namespace IntegrationTests
             });
         }
 
+        [Fact]
+        public Task RunAsync_DisconnectedDevice_RaisesWithinSixSecondsOfLastSample()
+        {
+            return WithCollectorAsync(async (devices, state, time) =>
+            {
+                await WaitUntilAsync(() => Enumerable.Range(1, 5)
+                    .All(id => state.LastSampleSequence(id) >= 3), time, TimeSpan.FromSeconds(10));
+
+                devices[0].Stop();
+                await WaitUntilAsync(() => state.GetAlarmSnapshot().Any(item =>
+                    item.Cause == AlarmCause.Communication &&
+                    item.EventType == AlarmEventType.Raised), time, TimeSpan.FromSeconds(7));
+
+                var alarm = Assert.Single(state.GetAlarmSnapshot(), item =>
+                    item.Cause == AlarmCause.Communication &&
+                    item.EventType == AlarmEventType.Raised);
+                Assert.Equal(1, alarm.EquipmentId);
+                var lastSample = state.GetSampleSnapshot().Last(item => item.EquipmentId == 1);
+                var elapsed = alarm.OccurredAt - lastSample.ReceivedAt;
+                output.WriteLine("Communication alarm after {0:F3} ms", elapsed.TotalMilliseconds);
+                Assert.InRange(elapsed, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(6));
+            });
+        }
+
+        [Fact]
+        public Task RunAsync_InvalidAddressAndWordOrder_LogFailureTypesByEquipment()
+        {
+            return WithCollectorAsync(async (devices, state, time) =>
+            {
+                await WaitUntilAsync(() => state.LastSampleSequence(2) >= 2, time, TimeSpan.FromSeconds(10));
+
+                var samples = state.GetSampleSnapshot();
+                Assert.DoesNotContain(samples, item => item.EquipmentId == 1);
+                Assert.All(samples.Where(item => item.EquipmentId == 2), item =>
+                {
+                    // Swapping the default CDAB vibration (7.89f) decodes outside 0–100.
+                    Assert.Null(item.Vibration);
+                    Assert.Equal((byte?)2, item.StatusCode);
+                });
+            }, new Dictionary<string, string>
+            {
+                ["Equipment.1.StartAddress"] = "500",
+                ["Equipment.2.WordOrder"] = "ABCD"
+            }, logs =>
+            {
+                Assert.Contains(logs, row => (string)row["EventKind"] == "PollFailed" &&
+                    (string)row["FailureType"] == "DeviceException" && (int?)row["EquipmentId"] == 1);
+                Assert.Contains(logs, row => (string)row["EventKind"] == "SampleInvalid" &&
+                    (string)row["FailureType"] == "InvalidValue" && (int?)row["EquipmentId"] == 2);
+            });
+        }
+
         private static async Task WithCollectorAsync(
-            Func<FakeModbusDevice[], CollectorState, CollectorTime, Task> scenario)
+            Func<FakeModbusDevice[], CollectorState, CollectorTime, Task> scenario,
+            Dictionary<string, string> overrides = null, Action<JObject[]> verifyLogs = null)
         {
             var devices = new FakeModbusDevice[5];
             var directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
@@ -100,8 +162,14 @@ namespace IntegrationTests
                 };
                 for (int i = 0; i < devices.Length; i++)
                 {
-                    devices[i] = new FakeModbusDevice(i % 2 == 0 ? RegisterWordOrder.ABCD : RegisterWordOrder.CDAB);
+                    devices[i] = new FakeModbusDevice(i % 2 == 0 ? RegisterWordOrder.ABCD : RegisterWordOrder.CDAB, (ushort)(i * 100));
                     values[$"Equipment.{i + 1}.Port"] = devices[i].Port.ToString(CultureInfo.InvariantCulture);
+                }
+
+                if (overrides != null)
+                {
+                    foreach (var pair in overrides)
+                        values[pair.Key] = pair.Value;
                 }
 
                 Assert.Empty(CollectorSettings.Validate(values, out var settings));
@@ -126,6 +194,10 @@ namespace IntegrationTests
                         await running;
                     }
                 }
+
+                if (verifyLogs != null)
+                    verifyLogs(Directory.EnumerateFiles(directory, "collector-*.log")
+                        .SelectMany(File.ReadLines).Select(line => JObject.Parse(line)).ToArray());
             }
             finally
             {
