@@ -11,6 +11,7 @@ namespace IntegrationTests
 {
     internal sealed class FakeModbusDevice : IDisposable
     {
+        private readonly ushort? startAddress;
         private byte[] data;
         private int delayMilliseconds;
         private int deviceException;
@@ -36,8 +37,9 @@ namespace IntegrationTests
             set => Volatile.Write(ref disconnect, value ? 1 : 0);
         }
 
-        internal FakeModbusDevice(RegisterWordOrder order)
+        internal FakeModbusDevice(RegisterWordOrder order, ushort? startAddress = null)
         {
+            this.startAddress = startAddress;
             SetValues(23.456f, 7.89f, 2, order);
             Start();
         }
@@ -139,7 +141,13 @@ namespace IntegrationTests
                         return;
 
                     byte[] registers = Volatile.Read(ref data);
-                    bool exception = Volatile.Read(ref deviceException) != 0;
+                    int requestedAddress = (request[8] << 8) | request[9];
+                    byte exceptionCode = 0;
+                    if (Volatile.Read(ref deviceException) != 0)
+                        exceptionCode = 0x04;
+                    else if (startAddress.HasValue && requestedAddress != startAddress.Value)
+                        exceptionCode = 0x02;
+                    bool exception = exceptionCode != 0;
                     await Task.Delay(Volatile.Read(ref delayMilliseconds), ct);
                     var frame = new byte[exception ? 9 : 9 + registers.Length];
                     frame[0] = request[0];
@@ -147,7 +155,7 @@ namespace IntegrationTests
                     frame[5] = (byte)(frame.Length - 6);
                     frame[6] = request[6];
                     frame[7] = exception ? (byte)0x83 : (byte)0x03;
-                    frame[8] = exception ? (byte)0x04 : (byte)registers.Length;
+                    frame[8] = exception ? exceptionCode : (byte)registers.Length;
                     if (!exception)
                         Array.Copy(registers, 0, frame, 9, registers.Length);
                     await stream.WriteAsync(frame, 0, frame.Length, ct);

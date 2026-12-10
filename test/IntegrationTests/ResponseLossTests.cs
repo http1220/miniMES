@@ -87,7 +87,49 @@ namespace IntegrationTests
             return ExerciseResponseLoss("/api/v1/collector/samples", "dbo.SAMPLE", "storedSamples", "duplicateSamples", body);
         }
 
-        private async Task ExerciseResponseLoss(string endpoint, string table, string storedField, string duplicateField, JObject body)
+        [Fact]
+        public Task AlarmCycle_ReplaysAfterResponseLoss_LeavesSecondAlarmActive()
+        {
+            var startedAt = new DateTime(2026, 11, 6, 1, 2, 3, DateTimeKind.Utc);
+            var timestamps = Enumerable.Range(1, 3).Select(seconds => startedAt.AddSeconds(seconds)).ToArray();
+            var body = new JObject
+            {
+                ["runId"] = Guid.NewGuid().ToString(),
+                ["startedAtUtc"] = startedAt.ToString("yyyy-MM-ddTHH:mm:ss.fffZ"),
+                ["events"] = new JArray(new[] { 1, 2, 1 }.Select((type, index) => new JObject
+                {
+                    ["eventSequence"] = index + 1,
+                    ["equipmentId"] = 1,
+                    ["cause"] = 2,
+                    ["eventType"] = type,
+                    ["occurredAtUtc"] = timestamps[index].ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
+                }))
+            };
+
+            return ExerciseResponseLoss("/api/v1/collector/alarm-events", "dbo.ALARM_EVENT",
+                "appliedEvents", "duplicateEvents", body, 3, () =>
+                {
+                    var alarms = connection.Query<AlarmTimes>(
+                        "SELECT RaisedAtUtc, ClearedAtUtc FROM dbo.ALARM ORDER BY AlarmId").ToArray();
+                    Assert.Equal(2, alarms.Length);
+                    Assert.Equal(timestamps[0], alarms[0].RaisedAtUtc);
+                    Assert.Equal((DateTime?)timestamps[1], alarms[0].ClearedAtUtc);
+                    Assert.Equal(timestamps[2], alarms[1].RaisedAtUtc);
+                    Assert.Null(alarms[1].ClearedAtUtc);
+
+                    var eventTypes = connection.Query<byte>(
+                        "SELECT EventType FROM dbo.ALARM_EVENT ORDER BY EventSequence").ToArray();
+                    Assert.Equal(new byte[] { 1, 2, 1 }, eventTypes);
+                });
+        }
+
+        private sealed class AlarmTimes
+        {
+            public DateTime RaisedAtUtc { get; set; }
+            public DateTime? ClearedAtUtc { get; set; }
+        }
+
+        private async Task ExerciseResponseLoss(string endpoint, string table, string storedField, string duplicateField, JObject body, int expectedRows = 2, Action verifyRows = null)
         {
             using (var proxy = new ProxyApi())
             {
@@ -114,15 +156,16 @@ namespace IntegrationTests
                             elapsed.Restart();
                             var rows = CountCommittedRows(table);
                             output.WriteLine("{0}: rows at client timeout = {1}", endpoint, rows);
-                            while (rows != 2 && elapsed.ElapsedMilliseconds < CommitLimitMilliseconds)
+                            while (rows != expectedRows && elapsed.ElapsedMilliseconds < CommitLimitMilliseconds)
                             {
                                 await Task.Delay(PollIntervalMilliseconds);
                                 rows = CountCommittedRows(table);
                             }
                             elapsed.Stop();
-                            Assert.True(rows == 2 && elapsed.ElapsedMilliseconds <= CommitLimitMilliseconds,
+                            Assert.True(rows == expectedRows && elapsed.ElapsedMilliseconds <= CommitLimitMilliseconds,
                                 "first request was not committed within 30 seconds after the client timeout; see docs/fault-injection.md.");
                             output.WriteLine("{0}: first request committed {1} ms after client timeout", endpoint, elapsed.ElapsedMilliseconds);
+                            verifyRows?.Invoke();
                             await proxy.RemoveLatency(false);
                             elapsed.Restart();
                             var replay = await harness.Send(HttpMethod.Post, endpoint, CollectorKey, body, 200, () => {
@@ -130,9 +173,10 @@ namespace IntegrationTests
                                 output.WriteLine("{0}: replay response after {1} ms", endpoint, elapsed.ElapsedMilliseconds);
                             });
                             Assert.Equal(0, (int)replay[storedField]);
-                            Assert.Equal(2, (int)replay[duplicateField]);
-                            Assert.Equal(2, connection.ExecuteScalar<int>("SELECT COUNT(*) FROM " + table));
+                            Assert.Equal(expectedRows, (int)replay[duplicateField]);
+                            Assert.Equal(expectedRows, connection.ExecuteScalar<int>("SELECT COUNT(*) FROM " + table));
                             Assert.Equal(1, connection.ExecuteScalar<int>("SELECT COUNT(*) FROM dbo.COLLECTOR_RUN"));
+                            verifyRows?.Invoke();
                         }
                     }
                     finally { WriteLogSummary(logPath); }
